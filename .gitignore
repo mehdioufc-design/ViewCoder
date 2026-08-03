@@ -1,0 +1,8 @@
+node_modules/
+logs/
+*.log
+*.zip
+.viewcode-context.json
+.viewcoder-context.json
+.DS_Store
+Thumbs.db

@@ -1,0 +1,34 @@
+VIEWCODER + BLENDER (OPTIONAL)
+================================
+
+Roblox Studio works without Blender. Connect Blender only when you want the AI
+to have both apps available at the same time.
+
+1. Install uv:
+   https://docs.astral.sh/uv/getting-started/installation/
+
+2. Download and install the Blender MCP add-on:
+   https://github.com/ahujasid/blender-mcp
+
+   In Blender, open Edit > Preferences > Add-ons > Install from Disk, select
+   the add-on Python file, and enable it.
+
+3. In Blender's 3D View, open the BlenderMCP sidebar and start the server on
+   port 9876. Keep Blender open.
+
+4. Run ViewCoder's start.bat, click the ViewCoder extension icon, then click
+   Connect Blender.
+
+When Roblox Studio and Blender both show Ready, the AI sees both sets of live
+tools. It chooses between them from the requested result and tool capabilities;
+there is no keyword trigger. If it builds a custom mesh in Blender, the
+viewcoder_import_blender_scene handoff imports visible mesh objects into the
+open Studio place as anchored EditableMesh MeshParts.
+
+The automatic handoff preserves object placement, modifiers, basic material
+colors, and mesh geometry. Blender procedural materials, armatures, animations,
+and image textures are not converted by the current handoff.
+
+Security: ViewCoder blocks model-authored Blender code that accesses the file
+system, shell, network, or dynamic code execution. Do not disable that guard
+unless you have reviewed the exact code yourself.
