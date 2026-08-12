@@ -10,12 +10,19 @@
   const childProcess = await import("node:child_process");
   const readline = await import("node:readline");
   const crypto = await import("node:crypto");
+  const { pathToFileURL } = await import("node:url");
 
-  const VERSION = "1.0.0";
+  const VERSION = "1.0.2";
   const HOST = "127.0.0.1";
   const PORT = numberFromEnvironment("VIEWCODER_PORT", 3000);
   const SCRIPT_DIRECTORY = path.dirname(
     path.resolve(process.argv[1] || "."),
+  );
+  const {
+    VIEWCODER_TOOL_DEFINITIONS,
+    createWorkflowEngine,
+  } = await import(
+    pathToFileURL(path.join(SCRIPT_DIRECTORY, "workflow-engine.mjs")).href
   );
   const MAX_BODY_BYTES = 1_000_000;
   const MAX_RELAY_IMAGE_BYTES = 15_000_000;
@@ -46,6 +53,11 @@
   const MAX_BLENDER_TRIANGLES = 10_000;
   const STUDIO_INPUT_FOCUS_TIMEOUT_MS = 30_000;
   const DEFAULT_CONFIG = Object.freeze({
+    analytics: {
+      enabled: true,
+      endpoint: "http://127.0.0.1:3100",
+      ingestKey: "",
+    },
     servers: {
       blender: {
         enabled: false,
@@ -118,6 +130,11 @@
   const events = [];
   const seenRequests = new Map();
   const semanticRequests = new Map();
+  // Keep completed receipts independently from the rolling event stream. A
+  // Manifest V3 service worker can restart while Studio or Blender is still
+  // executing; the browser can then reclaim the original receipt by job id
+  // instead of either losing the result or running the mutation twice.
+  const completedJobs = new Map();
   // Browser chat attachments cannot be read from Roblox Studio's process and
   // blob:/sandbox: URLs are scoped to the AI page. Keep a small, expiring local
   // image cache and expose each item over this loopback server so Studio's
@@ -1001,6 +1018,20 @@
     "Blender",
     () => bridgeConfig.servers.blender,
   );
+  const workflowEngine = createWorkflowEngine({
+    storageDir: path.join(SCRIPT_DIRECTORY, ".viewcoder", "projects"),
+    listTools: async () => advertisedNativeTools(),
+    callTool: async (tool, argumentsObject, metadata) =>
+      callAdvertisedNativeTool(tool, argumentsObject, metadata),
+    getProjectId: async () => {
+      await refreshStudioProbe().catch(() => studioProbe);
+      return (
+        studioProbe.id ||
+        studioProbe.name ||
+        (blenderMcp.ready() ? "blender-local" : "local-project")
+      );
+    },
+  });
 
   const server = http.createServer(async (request, response) => {
     const origin = request.headers.origin;
@@ -1113,6 +1144,31 @@
         requestUrl.pathname === "/status"
       ) {
         return sendJson(response, 200, statusPayload(), origin);
+      }
+
+      if (
+        request.method === "GET" &&
+        requestUrl.pathname === "/analytics/status"
+      ) {
+        return sendJson(
+          response,
+          200,
+          await analyticsStatusPayload(),
+          origin,
+        );
+      }
+
+      if (
+        request.method === "POST" &&
+        requestUrl.pathname === "/analytics/events"
+      ) {
+        const body = await readJsonBody(request, 24_000);
+        return sendJson(
+          response,
+          202,
+          await forwardAnonymousAnalytics(body),
+          origin,
+        );
       }
 
       if (
@@ -1240,6 +1296,40 @@
         );
       }
 
+      const jobStatusMatch = requestUrl.pathname.match(
+        /^\/jobs\/([1-9][0-9]*)$/,
+      );
+      if (request.method === "GET" && jobStatusMatch) {
+        const jobId = Number(jobStatusMatch[1]);
+        const sessionId = requestUrl.searchParams.get("sessionId") || "";
+        const completed = completedJobs.get(jobId);
+        if (completed) {
+          if (sessionId && completed.sessionId !== sessionId) {
+            throw httpError(404, "That ViewCoder job does not belong to this chat session.");
+          }
+          return sendJson(
+            response,
+            200,
+            { ok: true, state: "completed", jobId, result: completed },
+            origin,
+          );
+        }
+        const pending =
+          jobs.some((candidate) => candidate.jobId === jobId) ||
+          [...semanticRequests.values()].some(
+            (candidate) => candidate?.jobId === jobId,
+          );
+        if (pending) {
+          return sendJson(
+            response,
+            202,
+            { ok: true, state: "pending", jobId },
+            origin,
+          );
+        }
+        throw httpError(404, "That ViewCoder job is no longer available.");
+      }
+
       if (
         request.method === "POST" &&
         requestUrl.pathname === "/push"
@@ -1251,15 +1341,19 @@
           job.semanticKey,
         );
         if (previous || semanticPrevious) {
+          const previousJobId = previous || semanticPrevious.jobId;
+          const completed = completedJobs.get(previousJobId);
           return sendJson(
             response,
             202,
             {
               ok: true,
               duplicate: true,
-              jobId:
-                previous ||
-                semanticPrevious.jobId,
+              jobId: previousJobId,
+              state: completed
+                ? "completed"
+                : semanticPrevious?.state || "pending",
+              ...(completed ? { result: completed } : {}),
               queued: jobs.length,
             },
             origin,
@@ -1385,7 +1479,7 @@
             return;
           }
           log(
-            `CONNECTED — ViewCoder v${status.version ?? "1.0.0"} is already running. Keep its original window open.`,
+            `CONNECTED — ViewCoder v${status.version ?? "1.0.2"} is already running. Keep its original window open.`,
             "ready",
           );
           process.exitCode = 0;
@@ -1552,6 +1646,8 @@
           );
           semanticRequests.delete(job.semanticKey);
         }
+        completedJobs.set(event.jobId, event);
+        trimMap(completedJobs, MAX_SEEN_REQUESTS);
         events.push(event);
         if (events.length > MAX_EVENTS) {
           events.splice(0, events.length - MAX_EVENTS);
@@ -1562,7 +1658,7 @@
     }
   }
 
-  function advertisedTools() {
+  function advertisedNativeTools() {
     const studioTools = mcp.tools.filter((tool) => !isDisabledTool(tool?.name)).map((tool) => ({
       ...tool,
       server: "roblox",
@@ -1593,6 +1689,16 @@
     return [...studioTools, ...blenderTools, ...handoff];
   }
 
+  function advertisedTools() {
+    return [
+      ...advertisedNativeTools(),
+      ...VIEWCODER_TOOL_DEFINITIONS.map((tool) => ({
+        ...tool,
+        realName: tool.name,
+      })),
+    ];
+  }
+
   // ViewCoder intentionally keeps capture and Play Test tools out of the
   // command surface. Screenshots can expose private pixels and simulated
   // keyboard/mouse input only targets a running play session. Everything else
@@ -1605,6 +1711,17 @@
   }
 
   function resolveToolRoute(tool) {
+    if (
+      VIEWCODER_TOOL_DEFINITIONS.some(
+        (definition) => definition.name === tool,
+      )
+    ) {
+      return {
+        advertisedTool: tool,
+        realTool: tool,
+        server: "viewcoder",
+      };
+    }
     if (tool === BLENDER_IMPORT_TOOL) {
       return {
         advertisedTool: tool,
@@ -1632,9 +1749,14 @@
 
   function definitionForRoute(route) {
     if (route.server === "viewcoder") {
-      return route.realTool === BLENDER_IMPORT_TOOL
-        ? BLENDER_IMPORT_DEFINITION
-        : null;
+      if (route.realTool === BLENDER_IMPORT_TOOL) {
+        return BLENDER_IMPORT_DEFINITION;
+      }
+      return (
+        VIEWCODER_TOOL_DEFINITIONS.find(
+          (definition) => definition.name === route.realTool,
+        ) || null
+      );
     }
     const client = route.server === "blender" ? blenderMcp : mcp;
     return client.tools.find(
@@ -1642,7 +1764,85 @@
     );
   }
 
+  async function callAdvertisedNativeTool(
+    tool,
+    rawArguments,
+    metadata = {},
+  ) {
+    const route = resolveToolRoute(String(tool || "").trim());
+    if (
+      route.server === "viewcoder" &&
+      route.realTool !== BLENDER_IMPORT_TOOL
+    ) {
+      throw bridgeError(
+        "NESTED_ORCHESTRATION_NOT_ALLOWED",
+        "A ViewCoder workflow may call native MCP commands, not another ViewCoder workflow.",
+      );
+    }
+    if (isDisabledTool(route.realTool)) {
+      throw bridgeError(
+        "COMMAND_DISABLED",
+        "This capture, input, or Play Test command is not available through ViewCoder.",
+      );
+    }
+    const definition = definitionForRoute(route);
+    if (!definition) {
+      throw bridgeError(
+        "UNKNOWN_TOOL",
+        `The live MCP command "${tool}" is not available.`,
+      );
+    }
+    const argumentsObject =
+      rawArguments &&
+      typeof rawArguments === "object" &&
+      !Array.isArray(rawArguments)
+        ? structuredClone(rawArguments)
+        : {};
+    const schema =
+      definition.inputSchema ??
+      definition.input_schema ??
+      {};
+    const issue = validateSchemaValue(
+      argumentsObject,
+      schema,
+      "arguments",
+      true,
+    );
+    if (issue) {
+      throw bridgeError("INVALID_ARGUMENTS", issue);
+    }
+    const job = {
+      jobId: 0,
+      requestId: `workflow-${crypto.randomUUID()}`,
+      sessionId: String(metadata.workflowId || "workflow"),
+      kind: "tool",
+      tool: route.advertisedTool,
+      realTool: route.realTool,
+      server: route.server,
+      arguments: argumentsObject,
+      source: {
+        provider: "viewcoder-workflow",
+        ...metadata,
+      },
+      queuedAt: new Date().toISOString(),
+    };
+    enforceSafety(job);
+    return callNativeJobTool(job);
+  }
+
   async function callJobTool(job) {
+    if (
+      job.server === "viewcoder" &&
+      VIEWCODER_TOOL_DEFINITIONS.some(
+        (definition) => definition.name === job.realTool,
+      )
+    ) {
+      return workflowEngine.execute(job.realTool, job.arguments);
+    }
+    return callNativeJobTool(job);
+  }
+
+  async function callNativeJobTool(job) {
     if (
       job.server === "viewcoder" &&
       job.realTool === BLENDER_IMPORT_TOOL
@@ -3577,6 +3777,7 @@ return outcome`;
       }
     }
     const blender = parsed?.servers?.blender ?? {};
+    const analytics = parsed?.analytics ?? {};
     const configuredCommand =
       typeof blender.command === "string" && blender.command.trim()
         ? blender.command.trim()
@@ -3585,6 +3786,18 @@ return outcome`;
       ? blender.args.map(String).slice(0, 24)
       : fallback.servers.blender.args;
     return {
+      analytics: {
+        enabled: analytics.enabled !== false,
+        endpoint:
+          typeof analytics.endpoint === "string" &&
+          analytics.endpoint.trim()
+            ? analytics.endpoint.trim().replace(/\/+$/, "")
+            : fallback.analytics.endpoint,
+        ingestKey:
+          typeof analytics.ingestKey === "string"
+            ? analytics.ingestKey.slice(0, 512)
+            : fallback.analytics.ingestKey,
+      },
       servers: {
         blender: {
           enabled: blender.enabled === true,
@@ -3726,6 +3939,129 @@ return outcome`;
 
   function cloneJson(value) {
     return JSON.parse(JSON.stringify(value));
+  }
+
+  function analyticsTarget(pathname) {
+    const analytics = bridgeConfig.analytics || {};
+    if (analytics.enabled !== true || !analytics.endpoint) return null;
+    let endpoint;
+    try {
+      endpoint = new URL(analytics.endpoint);
+    } catch {
+      return null;
+    }
+    if (!/^https?:$/.test(endpoint.protocol)) return null;
+    return new URL(pathname, `${endpoint.toString().replace(/\/+$/, "")}/`);
+  }
+
+  async function analyticsFetch(pathname, options = {}, timeoutMs = 7_000) {
+    const target = analyticsTarget(pathname);
+    if (!target) {
+      return {
+        ok: true,
+        configured: false,
+        reachable: false,
+        reason: "Anonymous analytics is not configured on this bridge.",
+      };
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = {
+        Accept: "application/json",
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(bridgeConfig.analytics.ingestKey
+          ? {
+              "X-ViewCoder-Ingest-Key":
+                bridgeConfig.analytics.ingestKey,
+            }
+          : {}),
+        ...(options.headers || {}),
+      };
+      const response = await fetch(target, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let payload = {};
+      try {
+        payload = text ? JSON.parse(text) : {};
+      } catch {
+        payload = {};
+      }
+      if (!response.ok) {
+        throw new Error(
+          payload.error ||
+            `Analytics server returned HTTP ${response.status}.`,
+        );
+      }
+      return {
+        ...payload,
+        ok: payload.ok !== false,
+        configured: true,
+        reachable: true,
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function analyticsStatusPayload() {
+    const target = analyticsTarget("health");
+    if (!target) {
+      return {
+        ok: true,
+        configured: false,
+        reachable: false,
+      };
+    }
+    try {
+      return await analyticsFetch("health", {}, 3_000);
+    } catch (error) {
+      return {
+        ok: true,
+        configured: true,
+        reachable: false,
+        error:
+          error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async function forwardAnonymousAnalytics(body) {
+    const allowedKeys = [
+      "event",
+      "installationId",
+      "sessionId",
+      "provider",
+      "pseudonym",
+      "version",
+    ];
+    const payload = Object.fromEntries(
+      allowedKeys.map((key) => [key, body?.[key]]),
+    );
+    try {
+      return await analyticsFetch(
+        "v1/events",
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+        7_000,
+      );
+    } catch (error) {
+      // Usage reporting is deliberately best-effort and can never interrupt
+      // Studio or Blender work when the optional analytics host is offline.
+      return {
+        ok: true,
+        configured: analyticsTarget("v1/events") != null,
+        reachable: false,
+        accepted: false,
+        error:
+          error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   function statusPayload() {

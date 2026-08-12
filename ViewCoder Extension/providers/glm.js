@@ -580,6 +580,7 @@ const ZSProvider = (() => {
     unstableWarning:
       "GLM may return no reply while z.ai is at capacity. This comes from the provider, " +
       "not the Studio bridge. Try the GLM-5.2 model or retry the request shortly.",
+    noticeLabel: "Notice",
     // Svelte re-renders the reply's markdown subtree on every update, wiping any
     // chip placed inside it. Anchor chips at the turn-element level instead
     // (redirected into the reply column by chipAnchor).

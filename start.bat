@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title ViewCoder Studio Agent v1.0.0
+title ViewCoder Studio Agent v1.0.2
 cd /d "%~dp0"
 
 if exist "%USERPROFILE%\.local\bin\uvx.exe" (
@@ -27,7 +27,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo Starting ViewCoder v1.0.0...
+echo Starting ViewCoder v1.0.2...
 node bridge.js
 
 if errorlevel 1 (

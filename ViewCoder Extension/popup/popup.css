@@ -201,7 +201,8 @@ main {
 }
 
 .active-mode-card,
-.maximum-active-card {
+.maximum-active-card,
+.analytics-card {
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: center;
@@ -227,35 +228,48 @@ main {
     #14171c;
 }
 
+.analytics-card.is-enabled {
+  border-color: #2c6d5e;
+  background:
+    linear-gradient(135deg, rgba(49, 196, 155, .10), transparent 70%),
+    #15191c;
+}
+
 .active-mode-copy,
-.maximum-active-copy {
+.maximum-active-copy,
+.analytics-copy {
   min-width: 0;
   display: grid;
   gap: 3px;
 }
 
 .active-mode-copy strong,
-.maximum-active-copy strong {
+.maximum-active-copy strong,
+.analytics-copy strong {
   font-size: 10px;
 }
 
 .active-mode-copy span,
 .maximum-active-copy span,
+.analytics-copy span,
 .active-mode-card p,
-.maximum-active-card p {
+.maximum-active-card p,
+.analytics-card p {
   color: #858a94;
   font-size: 8px;
   line-height: 1.35;
 }
 
 .active-mode-card p,
-.maximum-active-card p {
+.maximum-active-card p,
+.analytics-card p {
   grid-column: 1 / -1;
   margin: 0;
 }
 
 .active-mode-toggle,
-.maximum-active-toggle {
+.maximum-active-toggle,
+.analytics-toggle {
   width: 34px;
   height: 19px;
   position: relative;
@@ -267,7 +281,8 @@ main {
 }
 
 .active-mode-toggle span,
-.maximum-active-toggle span {
+.maximum-active-toggle span,
+.analytics-toggle > span {
   width: 13px;
   height: 13px;
   display: block;
@@ -298,8 +313,41 @@ main {
   box-shadow: 0 0 7px rgba(92, 158, 244, .55);
 }
 
+.analytics-card.is-enabled .analytics-toggle {
+  border-color: #2c907b;
+  background: #173b34;
+}
+
+.analytics-card.is-enabled .analytics-toggle > span {
+  transform: translateX(15px);
+  background: #57dfb6;
+  box-shadow: 0 0 7px rgba(87, 223, 182, .55);
+}
+
+.analytics-card p {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.analytics-alias {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.analytics-state {
+  flex: 0 0 auto;
+  color: #9299a4;
+}
+
+.analytics-state.is-ready {
+  color: #57dfb6;
+}
+
 .active-mode-toggle:disabled,
-.maximum-active-toggle:disabled {
+.maximum-active-toggle:disabled,
+.analytics-toggle:disabled {
   cursor: wait;
   opacity: .65;
 }

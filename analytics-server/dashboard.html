@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ViewCoder Analytics</title>
+    <link rel="stylesheet" href="/dashboard.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <p class="eyebrow">VIEWCODER OWNER DASHBOARD</p>
+          <h1>Anonymous usage</h1>
+          <p>Live agent activity without prompts, replies, account names, or project data.</p>
+        </div>
+        <div class="live"><span></span><strong id="connection-state">Connecting</strong></div>
+      </header>
+
+      <section class="key-panel" id="key-panel" hidden>
+        <h2>Administrator access</h2>
+        <p>Paste the key printed by <code>start-analytics.bat</code>.</p>
+        <form id="key-form">
+          <input id="admin-key" type="password" autocomplete="off" aria-label="Administrator key">
+          <button type="submit">Open dashboard</button>
+        </form>
+      </section>
+
+      <div id="dashboard" hidden>
+        <section class="metrics" aria-label="Usage totals">
+          <article><span>Active now</span><strong id="active-users">0</strong><small>anonymous users</small></article>
+          <article><span>Total users</span><strong id="total-users">0</strong><small>unique installations</small></article>
+          <article><span>Overall time</span><strong id="total-time">0m</strong><small>active agent time</small></article>
+          <article><span>Sessions</span><strong id="total-sessions">0</strong><small>all providers</small></article>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">LIVE</p><h2>Users active now</h2></div>
+            <span id="updated-at">Waiting for data</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Anonymous user</th><th>AI</th><th>Active time</th><th>Version</th><th>Last signal</th></tr></thead>
+              <tbody id="active-table"></tbody>
+            </table>
+          </div>
+          <p class="empty" id="active-empty">No ViewCoder agents are active right now.</p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">BREAKDOWN</p><h2>Time by AI</h2></div></div>
+          <div class="provider-grid" id="provider-grid"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">RECENT</p><h2>Latest sessions</h2></div></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Anonymous user</th><th>AI</th><th>Duration</th><th>Started</th><th>Status</th></tr></thead>
+              <tbody id="recent-table"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+    <script src="/dashboard.js"></script>
+  </body>
+</html>

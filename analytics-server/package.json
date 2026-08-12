@@ -1,0 +1,13 @@
+{
+  "name": "viewcoder-anonymous-analytics",
+  "private": true,
+  "version": "1.0.2",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node smoke-test.js && node bridge-smoke-test.js"
+  }
+}
