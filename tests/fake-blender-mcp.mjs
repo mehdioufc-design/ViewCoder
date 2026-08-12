@@ -37,7 +37,7 @@ input.on("line", async (line) => {
     return reply(message.id, {
       protocolVersion: "2024-11-05",
       capabilities: { tools: {} },
-      serverInfo: { name: "viewcoder-test-blender", version: "1.0.1" },
+      serverInfo: { name: "viewcoder-test-blender", version: "1.0.2" },
     });
   }
   if (message.method === "tools/list") {

@@ -49,7 +49,7 @@ try {
     pseudonym: "Azure Fox 7A2C",
     sessionId: crypto.randomUUID(),
     provider: "claude",
-    version: "1.0.1",
+    version: "1.0.2",
   };
   const relay = await fetch(`http://127.0.0.1:${bridgePort}/analytics/events`, {
     method: "POST",

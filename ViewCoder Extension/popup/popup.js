@@ -24,7 +24,7 @@ const versionElement = document.querySelector(
 );
 const previewMode = !globalThis.chrome?.runtime?.id;
 const extensionVersion = previewMode
-  ? "1.0.1"
+  ? "1.0.2"
   : chrome.runtime.getManifest().version;
 
 let activeProvider = null;

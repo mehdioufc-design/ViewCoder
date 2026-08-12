@@ -11,6 +11,9 @@ ViewCoder is a free, capable browser-to-desktop AI bridge for Roblox Studio, wit
 - Routes verified Studio commands, Luau, attachments, and image uploads.
 - Prevents duplicate command execution and waits for real results before reporting success.
 - Offers optional Blender tools and a Blender-to-Roblox mesh handoff.
+- Executes verified mixed Roblox/Blender workflows with up to 100 ordered actions in one request.
+- Adds batch reads, persistent per-project context, dependency graphs, and deterministic asset scoring.
+- Exposes every safe command advertised by the live Roblox Studio, Blender, and connected plugin MCP servers.
 - Includes Active Mode for keeping the owning AI task responsive while you use another browser tab.
 - Offers optional anonymous usage analytics with live users, provider playtime, overall active time, and an owner-only dashboard.
 
@@ -57,4 +60,4 @@ For analytics across different people's installations, host `analytics-server` o
 
 ## Version
 
-The current release is **ViewCoder v1.0.1**. The original v1.0.0 release remains available in GitHub history and releases.
+The current release is **ViewCoder v1.0.2**. The v1.0.0 and v1.0.1 releases remain available beside v1.0.2 on GitHub Releases.

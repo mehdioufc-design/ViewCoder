@@ -7,3 +7,4 @@ logs/
 .DS_Store
 Thumbs.db
 analytics-server/data/
+.viewcoder/

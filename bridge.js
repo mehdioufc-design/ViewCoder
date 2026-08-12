@@ -10,12 +10,19 @@
   const childProcess = await import("node:child_process");
   const readline = await import("node:readline");
   const crypto = await import("node:crypto");
+  const { pathToFileURL } = await import("node:url");
 
-  const VERSION = "1.0.1";
+  const VERSION = "1.0.2";
   const HOST = "127.0.0.1";
   const PORT = numberFromEnvironment("VIEWCODER_PORT", 3000);
   const SCRIPT_DIRECTORY = path.dirname(
     path.resolve(process.argv[1] || "."),
+  );
+  const {
+    VIEWCODER_TOOL_DEFINITIONS,
+    createWorkflowEngine,
+  } = await import(
+    pathToFileURL(path.join(SCRIPT_DIRECTORY, "workflow-engine.mjs")).href
   );
   const MAX_BODY_BYTES = 1_000_000;
   const MAX_RELAY_IMAGE_BYTES = 15_000_000;
@@ -1011,6 +1018,20 @@
     "Blender",
     () => bridgeConfig.servers.blender,
   );
+  const workflowEngine = createWorkflowEngine({
+    storageDir: path.join(SCRIPT_DIRECTORY, ".viewcoder", "projects"),
+    listTools: async () => advertisedNativeTools(),
+    callTool: async (tool, argumentsObject, metadata) =>
+      callAdvertisedNativeTool(tool, argumentsObject, metadata),
+    getProjectId: async () => {
+      await refreshStudioProbe().catch(() => studioProbe);
+      return (
+        studioProbe.id ||
+        studioProbe.name ||
+        (blenderMcp.ready() ? "blender-local" : "local-project")
+      );
+    },
+  });
 
   const server = http.createServer(async (request, response) => {
     const origin = request.headers.origin;
@@ -1458,7 +1479,7 @@
             return;
           }
           log(
-            `CONNECTED — ViewCoder v${status.version ?? "1.0.1"} is already running. Keep its original window open.`,
+            `CONNECTED — ViewCoder v${status.version ?? "1.0.2"} is already running. Keep its original window open.`,
             "ready",
           );
           process.exitCode = 0;
@@ -1637,7 +1658,7 @@
     }
   }
 
-  function advertisedTools() {
+  function advertisedNativeTools() {
     const studioTools = mcp.tools.filter((tool) => !isDisabledTool(tool?.name)).map((tool) => ({
       ...tool,
       server: "roblox",
@@ -1668,6 +1689,16 @@
     return [...studioTools, ...blenderTools, ...handoff];
   }
 
+  function advertisedTools() {
+    return [
+      ...advertisedNativeTools(),
+      ...VIEWCODER_TOOL_DEFINITIONS.map((tool) => ({
+        ...tool,
+        realName: tool.name,
+      })),
+    ];
+  }
+
   // ViewCoder intentionally keeps capture and Play Test tools out of the
   // command surface. Screenshots can expose private pixels and simulated
   // keyboard/mouse input only targets a running play session. Everything else
@@ -1680,6 +1711,17 @@
   }
 
   function resolveToolRoute(tool) {
+    if (
+      VIEWCODER_TOOL_DEFINITIONS.some(
+        (definition) => definition.name === tool,
+      )
+    ) {
+      return {
+        advertisedTool: tool,
+        realTool: tool,
+        server: "viewcoder",
+      };
+    }
     if (tool === BLENDER_IMPORT_TOOL) {
       return {
         advertisedTool: tool,
@@ -1707,9 +1749,14 @@
 
   function definitionForRoute(route) {
     if (route.server === "viewcoder") {
-      return route.realTool === BLENDER_IMPORT_TOOL
-        ? BLENDER_IMPORT_DEFINITION
-        : null;
+      if (route.realTool === BLENDER_IMPORT_TOOL) {
+        return BLENDER_IMPORT_DEFINITION;
+      }
+      return (
+        VIEWCODER_TOOL_DEFINITIONS.find(
+          (definition) => definition.name === route.realTool,
+        ) || null
+      );
     }
     const client = route.server === "blender" ? blenderMcp : mcp;
     return client.tools.find(
@@ -1717,7 +1764,85 @@
     );
   }
 
+  async function callAdvertisedNativeTool(
+    tool,
+    rawArguments,
+    metadata = {},
+  ) {
+    const route = resolveToolRoute(String(tool || "").trim());
+    if (
+      route.server === "viewcoder" &&
+      route.realTool !== BLENDER_IMPORT_TOOL
+    ) {
+      throw bridgeError(
+        "NESTED_ORCHESTRATION_NOT_ALLOWED",
+        "A ViewCoder workflow may call native MCP commands, not another ViewCoder workflow.",
+      );
+    }
+    if (isDisabledTool(route.realTool)) {
+      throw bridgeError(
+        "COMMAND_DISABLED",
+        "This capture, input, or Play Test command is not available through ViewCoder.",
+      );
+    }
+    const definition = definitionForRoute(route);
+    if (!definition) {
+      throw bridgeError(
+        "UNKNOWN_TOOL",
+        `The live MCP command "${tool}" is not available.`,
+      );
+    }
+    const argumentsObject =
+      rawArguments &&
+      typeof rawArguments === "object" &&
+      !Array.isArray(rawArguments)
+        ? structuredClone(rawArguments)
+        : {};
+    const schema =
+      definition.inputSchema ??
+      definition.input_schema ??
+      {};
+    const issue = validateSchemaValue(
+      argumentsObject,
+      schema,
+      "arguments",
+      true,
+    );
+    if (issue) {
+      throw bridgeError("INVALID_ARGUMENTS", issue);
+    }
+    const job = {
+      jobId: 0,
+      requestId: `workflow-${crypto.randomUUID()}`,
+      sessionId: String(metadata.workflowId || "workflow"),
+      kind: "tool",
+      tool: route.advertisedTool,
+      realTool: route.realTool,
+      server: route.server,
+      arguments: argumentsObject,
+      source: {
+        provider: "viewcoder-workflow",
+        ...metadata,
+      },
+      queuedAt: new Date().toISOString(),
+    };
+    enforceSafety(job);
+    return callNativeJobTool(job);
+  }
+
   async function callJobTool(job) {
+    if (
+      job.server === "viewcoder" &&
+      VIEWCODER_TOOL_DEFINITIONS.some(
+        (definition) => definition.name === job.realTool,
+      )
+    ) {
+      return workflowEngine.execute(job.realTool, job.arguments);
+    }
+    return callNativeJobTool(job);
+  }
+
+  async function callNativeJobTool(job) {
     if (
       job.server === "viewcoder" &&
       job.realTool === BLENDER_IMPORT_TOOL

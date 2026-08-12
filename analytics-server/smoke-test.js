@@ -35,7 +35,7 @@ try {
     pseudonym: "Silver Otter 4F2A",
     sessionId,
     provider: "chatgpt",
-    version: "1.0.1",
+    version: "1.0.2",
   };
   await send({ ...event, event: "start" });
   await new Promise((resolve) => setTimeout(resolve, 1_050));

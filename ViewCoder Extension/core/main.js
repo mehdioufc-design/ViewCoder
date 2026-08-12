@@ -1164,12 +1164,18 @@
     // merged tool count - a dead server must not borrow another's numbers).
     if (name === "list_mcp_servers") {
       await ensureTools();
-      const servers = (A.bridge && A.bridge.servers) || [];
+      const servers = [...((A.bridge && A.bridge.servers) || [])];
+      const orchestrationTools = A.toolList.filter((tool) => tool.server === "viewcoder");
+      if (orchestrationTools.length && !servers.some((server) => server.id === "viewcoder")) {
+        servers.push({ id: "viewcoder", alive: true, tools: orchestrationTools.length });
+      }
       const lines = servers.length
         ? servers.map((sv) => {
             const label = sv.id === "roblox"
               ? "Roblox Studio (primary)"
-              : `${sv.id} (connected plugin/add-on)`;
+              : sv.id === "viewcoder"
+                ? "ViewCoder workflow and project-context engine"
+                : `${sv.id} (connected plugin/add-on)`;
             const serverTools = A.toolList.filter(
               (tool) => (tool.server || "roblox") === sv.id,
             );
@@ -1186,15 +1192,14 @@
       return (
         `Output of 'list_mcp_servers':\n` +
         `Connected MCP servers (${lines.length}):\n${lines.join("\n")}\n` +
-        `Use list_commands with a "server" param (one of the ids above) to see that server or plugin's exact commands and descriptions. Choose add-on commands only when their documented purpose matches the request. Without "server", list_commands defaults to "roblox".`
+        `The startup catalog already contains every currently available safe command. Use list_commands with a "server" param to refresh one server, or omit it to refresh all connected servers.`
       );
     }
-    // Virtual command: list available commands with full details. Defaults to
-    // the primary Roblox server - a DIFFERENT server's tools only ever show up
-    // if the model explicitly asks via {"server": "<id>"} (see list_mcp_servers).
+    // Virtual command: list every safe command with full live schemas by default.
+    // A server id may still be supplied to refresh one server in isolation.
     if (name === "list_commands" || name === "list_tools") {
       await ensureTools();
-      const requested = (args.server || "roblox").trim();
+      const requested = String(args.server || "all").trim().toLowerCase();
       // The MCP proxy keeps advertising Roblox's catalogue even with no Studio
       // attached, so list_commands would hand back the full command list and read
       // as "Roblox is fine" - then every command silently fails. When Roblox is
@@ -1215,11 +1220,13 @@
           return `Output of '${name}':\nRoblox Studio is currently OFFLINE (closed, no place open, or its MCP server disabled), so its commands cannot run. This is an environment problem on the user's machine, not your mistake. Tell the user in one short sentence to open their place in Roblox Studio and enable its MCP server. ${otherStr}`;
         }
       }
-      const known = new Set(A.toolList.map((t) => t.server).filter(Boolean));
+      const known = new Set(A.toolList.map((t) => t.server || "roblox").filter(Boolean));
       // Tools from a bridge that doesn't tag "server" yet (old version) have no
       // .server field at all - treat those as the primary server rather than
       // hiding everything.
-      const scoped = A.toolList.filter((t) => (t.server || "roblox") === requested);
+      const scoped = requested === "all"
+        ? A.toolList
+        : A.toolList.filter((t) => (t.server || "roblox") === requested);
       if (!A.toolList.length) return `Output of '${name}':\nNo commands available - the bridge or Roblox Studio may be offline.`;
       if (!scoped.length) {
         return `Output of '${name}':\nERROR: no server named "${requested}" is connected. Connected servers: ${[...known].join(", ") || "roblox"}. Call list_mcp_servers to check.`;
@@ -1259,7 +1266,8 @@
         const noteStr = note ? `\n    ⚠ ${note}` : "";
         return `${t.name}: ${(t.description || "").split("\n")[0]}${paramLines ? "\n" + paramLines : ""}${noteStr}`;
       });
-      return `Output of '${name}':\n${requested} commands (${scoped.length}):\n\n${lines.join("\n\n")}`;
+      const scopeLabel = requested === "all" ? "all connected servers" : requested;
+      return `Output of '${name}':\n${scopeLabel} commands (${scoped.length}):\n\n${lines.join("\n\n")}`;
     }
     if (A.toolNames.size && !A.toolNames.has(name)) {
       return ZS.FEEDBACK.unknownTool(name, [...A.toolNames]);
@@ -1955,14 +1963,9 @@
             A.toolCallsSinceReminder++;
             if (A.toolCallsSinceReminder >= REMIND_TOOLS_EVERY) {
               A.toolCallsSinceReminder = 0;
-              // Scope the reminder to the primary Roblox server, exactly like
-              // list_commands: re-injecting EVERY connected server's tools (Blender
-              // etc.) merged flat would bloat the model's context - the opposite of
-              // what the model gets when it lists commands itself. Anti-drift only
-              // needs the primary Roblox set; addon commands were listed on demand
-              // and the bridge routes by name regardless.
-              const roblox = A.toolList.filter((t) => (t.server || "roblox") === "roblox");
-              toSend += ZS.toolsReminder(roblox) + "\n" + ZS.memoryNudge();
+              // Keep every connected safe tool fresh in long chats so Roblox, Blender,
+              // and ViewCoder workflow schemas remain equally available to every provider.
+              toSend += ZS.toolsReminder(A.toolList) + "\n" + ZS.memoryNudge();
               diag("tools.reminder", { after: REMIND_TOOLS_EVERY });
             }
           }
@@ -2280,7 +2283,7 @@
       // latency and removes a common place for providers to stall or duplicate
       // the hidden bootstrap exchange.
       const toolReference = await runTool(
-        { tool: "list_commands", arguments: {} },
+        { tool: "list_commands", arguments: { server: "all" } },
         null,
       );
       if (/Roblox Studio is currently OFFLINE|No commands available/.test(toolReference)) {

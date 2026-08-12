@@ -1,4 +1,4 @@
-# ViewCoder Studio Agent v1.0.1
+# ViewCoder Studio Agent v1.0.2
 
 Anonymous usage reporting is optional and disabled by default. When enabled in the popup, it reports only a generated pseudonym, AI provider, extension version, and active agent session timing through the local bridge. It does not report prompts, replies, real usernames, account data, or project contents.
 
