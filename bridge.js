@@ -11,7 +11,7 @@
   const readline = await import("node:readline");
   const crypto = await import("node:crypto");
 
-  const VERSION = "1.0.0";
+  const VERSION = "1.0.1";
   const HOST = "127.0.0.1";
   const PORT = numberFromEnvironment("VIEWCODER_PORT", 3000);
   const SCRIPT_DIRECTORY = path.dirname(
@@ -46,6 +46,11 @@
   const MAX_BLENDER_TRIANGLES = 10_000;
   const STUDIO_INPUT_FOCUS_TIMEOUT_MS = 30_000;
   const DEFAULT_CONFIG = Object.freeze({
+    analytics: {
+      enabled: true,
+      endpoint: "http://127.0.0.1:3100",
+      ingestKey: "",
+    },
     servers: {
       blender: {
         enabled: false,
@@ -118,6 +123,11 @@
   const events = [];
   const seenRequests = new Map();
   const semanticRequests = new Map();
+  // Keep completed receipts independently from the rolling event stream. A
+  // Manifest V3 service worker can restart while Studio or Blender is still
+  // executing; the browser can then reclaim the original receipt by job id
+  // instead of either losing the result or running the mutation twice.
+  const completedJobs = new Map();
   // Browser chat attachments cannot be read from Roblox Studio's process and
   // blob:/sandbox: URLs are scoped to the AI page. Keep a small, expiring local
   // image cache and expose each item over this loopback server so Studio's
@@ -1117,6 +1127,31 @@
 
       if (
         request.method === "GET" &&
+        requestUrl.pathname === "/analytics/status"
+      ) {
+        return sendJson(
+          response,
+          200,
+          await analyticsStatusPayload(),
+          origin,
+        );
+      }
+
+      if (
+        request.method === "POST" &&
+        requestUrl.pathname === "/analytics/events"
+      ) {
+        const body = await readJsonBody(request, 24_000);
+        return sendJson(
+          response,
+          202,
+          await forwardAnonymousAnalytics(body),
+          origin,
+        );
+      }
+
+      if (
+        request.method === "GET" &&
         requestUrl.pathname === "/tools"
       ) {
         if (!mcp.tools.length && !SKIP_MCP) {
@@ -1240,6 +1275,40 @@
         );
       }
 
+      const jobStatusMatch = requestUrl.pathname.match(
+        /^\/jobs\/([1-9][0-9]*)$/,
+      );
+      if (request.method === "GET" && jobStatusMatch) {
+        const jobId = Number(jobStatusMatch[1]);
+        const sessionId = requestUrl.searchParams.get("sessionId") || "";
+        const completed = completedJobs.get(jobId);
+        if (completed) {
+          if (sessionId && completed.sessionId !== sessionId) {
+            throw httpError(404, "That ViewCoder job does not belong to this chat session.");
+          }
+          return sendJson(
+            response,
+            200,
+            { ok: true, state: "completed", jobId, result: completed },
+            origin,
+          );
+        }
+        const pending =
+          jobs.some((candidate) => candidate.jobId === jobId) ||
+          [...semanticRequests.values()].some(
+            (candidate) => candidate?.jobId === jobId,
+          );
+        if (pending) {
+          return sendJson(
+            response,
+            202,
+            { ok: true, state: "pending", jobId },
+            origin,
+          );
+        }
+        throw httpError(404, "That ViewCoder job is no longer available.");
+      }
+
       if (
         request.method === "POST" &&
         requestUrl.pathname === "/push"
@@ -1251,15 +1320,19 @@
           job.semanticKey,
         );
         if (previous || semanticPrevious) {
+          const previousJobId = previous || semanticPrevious.jobId;
+          const completed = completedJobs.get(previousJobId);
           return sendJson(
             response,
             202,
             {
               ok: true,
               duplicate: true,
-              jobId:
-                previous ||
-                semanticPrevious.jobId,
+              jobId: previousJobId,
+              state: completed
+                ? "completed"
+                : semanticPrevious?.state || "pending",
+              ...(completed ? { result: completed } : {}),
               queued: jobs.length,
             },
             origin,
@@ -1385,7 +1458,7 @@
             return;
           }
           log(
-            `CONNECTED — ViewCoder v${status.version ?? "1.0.0"} is already running. Keep its original window open.`,
+            `CONNECTED — ViewCoder v${status.version ?? "1.0.1"} is already running. Keep its original window open.`,
             "ready",
           );
           process.exitCode = 0;
@@ -1552,6 +1625,8 @@
           );
           semanticRequests.delete(job.semanticKey);
         }
+        completedJobs.set(event.jobId, event);
+        trimMap(completedJobs, MAX_SEEN_REQUESTS);
         events.push(event);
         if (events.length > MAX_EVENTS) {
           events.splice(0, events.length - MAX_EVENTS);
@@ -3577,6 +3652,7 @@ return outcome`;
       }
     }
     const blender = parsed?.servers?.blender ?? {};
+    const analytics = parsed?.analytics ?? {};
     const configuredCommand =
       typeof blender.command === "string" && blender.command.trim()
         ? blender.command.trim()
@@ -3585,6 +3661,18 @@ return outcome`;
       ? blender.args.map(String).slice(0, 24)
       : fallback.servers.blender.args;
     return {
+      analytics: {
+        enabled: analytics.enabled !== false,
+        endpoint:
+          typeof analytics.endpoint === "string" &&
+          analytics.endpoint.trim()
+            ? analytics.endpoint.trim().replace(/\/+$/, "")
+            : fallback.analytics.endpoint,
+        ingestKey:
+          typeof analytics.ingestKey === "string"
+            ? analytics.ingestKey.slice(0, 512)
+            : fallback.analytics.ingestKey,
+      },
       servers: {
         blender: {
           enabled: blender.enabled === true,
@@ -3726,6 +3814,129 @@ return outcome`;
 
   function cloneJson(value) {
     return JSON.parse(JSON.stringify(value));
+  }
+
+  function analyticsTarget(pathname) {
+    const analytics = bridgeConfig.analytics || {};
+    if (analytics.enabled !== true || !analytics.endpoint) return null;
+    let endpoint;
+    try {
+      endpoint = new URL(analytics.endpoint);
+    } catch {
+      return null;
+    }
+    if (!/^https?:$/.test(endpoint.protocol)) return null;
+    return new URL(pathname, `${endpoint.toString().replace(/\/+$/, "")}/`);
+  }
+
+  async function analyticsFetch(pathname, options = {}, timeoutMs = 7_000) {
+    const target = analyticsTarget(pathname);
+    if (!target) {
+      return {
+        ok: true,
+        configured: false,
+        reachable: false,
+        reason: "Anonymous analytics is not configured on this bridge.",
+      };
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = {
+        Accept: "application/json",
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(bridgeConfig.analytics.ingestKey
+          ? {
+              "X-ViewCoder-Ingest-Key":
+                bridgeConfig.analytics.ingestKey,
+            }
+          : {}),
+        ...(options.headers || {}),
+      };
+      const response = await fetch(target, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let payload = {};
+      try {
+        payload = text ? JSON.parse(text) : {};
+      } catch {
+        payload = {};
+      }
+      if (!response.ok) {
+        throw new Error(
+          payload.error ||
+            `Analytics server returned HTTP ${response.status}.`,
+        );
+      }
+      return {
+        ...payload,
+        ok: payload.ok !== false,
+        configured: true,
+        reachable: true,
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function analyticsStatusPayload() {
+    const target = analyticsTarget("health");
+    if (!target) {
+      return {
+        ok: true,
+        configured: false,
+        reachable: false,
+      };
+    }
+    try {
+      return await analyticsFetch("health", {}, 3_000);
+    } catch (error) {
+      return {
+        ok: true,
+        configured: true,
+        reachable: false,
+        error:
+          error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async function forwardAnonymousAnalytics(body) {
+    const allowedKeys = [
+      "event",
+      "installationId",
+      "sessionId",
+      "provider",
+      "pseudonym",
+      "version",
+    ];
+    const payload = Object.fromEntries(
+      allowedKeys.map((key) => [key, body?.[key]]),
+    );
+    try {
+      return await analyticsFetch(
+        "v1/events",
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+        7_000,
+      );
+    } catch (error) {
+      // Usage reporting is deliberately best-effort and can never interrupt
+      // Studio or Blender work when the optional analytics host is offline.
+      return {
+        ok: true,
+        configured: analyticsTarget("v1/events") != null,
+        reachable: false,
+        accepted: false,
+        error:
+          error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   function statusPayload() {

@@ -616,6 +616,7 @@ const ZSProvider = (() => {
     unstableWarning:
       "Long Gemini chats can gradually favor normal replies over Studio actions. " +
       "If that happens, ask Gemini to continue with the available ViewCoder tools or begin a fresh chat.",
+    noticeLabel: "Notice",
     init({ diag: d } = {}) { if (d) diag = d; },
     // turns
     allItems, isUserItem, isAssistantItem, itemText, classifyText,

@@ -12,6 +12,7 @@ ViewCoder is a free, capable browser-to-desktop AI bridge for Roblox Studio, wit
 - Prevents duplicate command execution and waits for real results before reporting success.
 - Offers optional Blender tools and a Blender-to-Roblox mesh handoff.
 - Includes Active Mode for keeping the owning AI task responsive while you use another browser tab.
+- Offers optional anonymous usage analytics with live users, provider playtime, overall active time, and an owner-only dashboard.
 
 ViewCoder is designed to make serious Roblox Studio automation feel simple: describe what you want, let your chosen AI plan it, and let the local bridge carry out supported actions in the open project.
 
@@ -45,7 +46,15 @@ Read [BLENDER-SETUP.txt](BLENDER-SETUP.txt) for the optional Blender MCP connect
 - Play Test control and simulated player input are intentionally excluded.
 - Browser attachments are kept temporarily in local memory and are not uploaded to a public image host by ViewCoder.
 - Blender code is filtered to block filesystem, shell, network, and dynamic-code access.
+- Anonymous analytics is off until each user enables it in the extension popup.
+- Analytics uses a generated name such as `Silver Otter 4F2A`; it never collects real usernames, prompts, replies, account details, or project contents.
+
+## Optional anonymous analytics
+
+Double-click `start-analytics.bat` to run the included SQLite analytics service and open the private dashboard URL printed in its terminal. The dashboard shows users active now, active time by AI, overall ViewCoder time, session totals, and recent pseudonymous sessions.
+
+For analytics across different people's installations, host `analytics-server` on a public HTTPS Node service and put that endpoint in the distributed `viewcoder.config.json`. See [analytics-server/README.md](analytics-server/README.md) for deployment and privacy details.
 
 ## Version
 
-This repository begins with **ViewCoder v1.0.0**.
+The current release is **ViewCoder v1.0.1**. The original v1.0.0 release remains available in GitHub history and releases.

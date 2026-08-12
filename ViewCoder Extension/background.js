@@ -8,12 +8,18 @@ const ACTIVE_MODE_KEY = "viewcoderActiveMode";
 const MAXIMUM_ACTIVE_MODE_KEY = "viewcoderMaximumActiveMode";
 const ACTIVE_MODE_ALARM = "viewcoder-active-mode-heartbeat";
 const ACTIVE_MODE_PERIOD_MINUTES = 0.5;
+const ANONYMOUS_ANALYTICS_KEY = "viewcoderAnonymousAnalytics";
+const ANONYMOUS_PROFILE_KEY = "viewcoderAnonymousProfile";
+const ANONYMOUS_SESSION_KEY = "viewcoderAnonymousSession";
+const ANONYMOUS_HEARTBEAT_MS = 30_000;
 let legacyCallSequence = 0;
 let statusCache = { at: 0, value: null, error: null };
 let statusRequest = null;
 let statusEpoch = 0;
 let startedSessionWrite = Promise.resolve();
 let activeWorkWrite = Promise.resolve();
+let anonymousAnalyticsWrite = Promise.resolve();
+let anonymousProfileRequest = null;
 
 function isStartedSessionKey(value) {
   return (
@@ -65,9 +71,10 @@ async function liveWorkOwner() {
     return null;
   }
   // A content script can disappear on extension reload without closing its tab.
-  // The live worker refreshes this lease every 15 seconds, so a 45-second stale
-  // record is abandoned instead of blocking every other chat forever.
-  if (Date.now() - Number(owner.touchedAt || 0) > 45_000) {
+  // The live worker refreshes this lease every 15 seconds. Browser background
+  // throttling can delay both that timer and the 30-second MV3 alarm, so use a
+  // 90-second grace period instead of falsely abandoning a live long task.
+  if (Date.now() - Number(owner.touchedAt || 0) > 90_000) {
     await chrome.storage.local.remove(ACTIVE_WORK_KEY);
     return null;
   }
@@ -134,6 +141,7 @@ function claimActiveWork(key, sender) {
       const next = { key, tabId, touchedAt: Date.now() };
       await chrome.storage.local.set({ [ACTIVE_WORK_KEY]: next });
       await syncActiveModeAlarm();
+      void syncAnonymousAnalytics(next);
       return { ok: true, owner: next, ownedByCaller: true };
     });
   return activeWorkWrite;
@@ -149,6 +157,7 @@ function releaseActiveWork(key, sender) {
       if (owner.tabId !== tabId || (key && owner.key !== key)) {
         return { ok: false, released: false, owner };
       }
+      void finishAnonymousAnalytics();
       await chrome.storage.local.remove(ACTIVE_WORK_KEY);
       await syncActiveModeAlarm();
       return { ok: true, released: true };
@@ -163,6 +172,150 @@ function invalidateStatusCache() {
   // status request. Its response is still delivered to its original callers,
   // but the epoch guard prevents it from repopulating the cache.
   statusRequest = null;
+}
+
+function anonymousProvider(workKey) {
+  const provider = String(workKey || "").split(":", 1)[0];
+  return /^(deepseek|gemini|kimi|glm|qwen|arena|meta|chatgpt|claude)$/.test(
+    provider,
+  )
+    ? provider
+    : null;
+}
+
+async function anonymousSettings() {
+  const stored = await chrome.storage.local.get([
+    ANONYMOUS_ANALYTICS_KEY,
+    ANONYMOUS_PROFILE_KEY,
+  ]);
+  let profile = stored[ANONYMOUS_PROFILE_KEY];
+  if (
+    !profile ||
+    typeof profile.installationId !== "string" ||
+    typeof profile.pseudonym !== "string"
+  ) {
+    if (!anonymousProfileRequest) {
+      anonymousProfileRequest = (async () => {
+        const installationId = crypto.randomUUID();
+        const next = {
+          installationId,
+          pseudonym: anonymousPseudonym(installationId),
+        };
+        await chrome.storage.local.set({ [ANONYMOUS_PROFILE_KEY]: next });
+        return next;
+      })().finally(() => {
+        anonymousProfileRequest = null;
+      });
+    }
+    profile = await anonymousProfileRequest;
+  }
+  return {
+    enabled: stored[ANONYMOUS_ANALYTICS_KEY] === true,
+    profile,
+  };
+}
+
+function anonymousPseudonym(identifier) {
+  const adjectives = [
+    "Azure", "Brave", "Calm", "Clever", "Cosmic", "Electric",
+    "Emerald", "Golden", "Lunar", "Neon", "Silver", "Swift",
+  ];
+  const animals = [
+    "Badger", "Falcon", "Fox", "Gecko", "Hawk", "Lynx",
+    "Otter", "Owl", "Panda", "Raven", "Tiger", "Wolf",
+  ];
+  let hash = 2166136261;
+  for (const character of String(identifier)) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  const compact = String(identifier).replace(/[^a-z0-9]/gi, "");
+  const suffix = compact.slice(-4).toUpperCase().padStart(4, "0");
+  return `${adjectives[hash % adjectives.length]} ${
+    animals[(hash >>> 8) % animals.length]
+  } ${suffix}`;
+}
+
+function sendAnonymousEvent(event, session, settings) {
+  return bridgeRequest(
+    "/analytics/events",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        event,
+        installationId: settings.profile.installationId,
+        pseudonym: settings.profile.pseudonym,
+        sessionId: session.sessionId,
+        provider: session.provider,
+        version: chrome.runtime.getManifest().version,
+      }),
+    },
+    8_000,
+  );
+}
+
+function syncAnonymousAnalytics(owner, force = false) {
+  anonymousAnalyticsWrite = anonymousAnalyticsWrite
+    .catch(() => undefined)
+    .then(async () => {
+      const settings = await anonymousSettings();
+      if (!settings.enabled || !owner) return { ok: true, enabled: false };
+      const provider = anonymousProvider(owner.key);
+      if (!provider) return { ok: false, error: "Unknown analytics provider." };
+      const stored = await chrome.storage.local.get(ANONYMOUS_SESSION_KEY);
+      let session = stored[ANONYMOUS_SESSION_KEY];
+      const now = Date.now();
+
+      if (!session || session.workKey !== owner.key) {
+        if (session) {
+          await sendAnonymousEvent("end", session, settings).catch(() => undefined);
+        }
+        session = {
+          sessionId: crypto.randomUUID(),
+          workKey: owner.key,
+          provider,
+          startedAt: now,
+          lastAttemptAt: 0,
+        };
+      }
+
+      if (
+        !force &&
+        now - Number(session.lastAttemptAt || 0) < ANONYMOUS_HEARTBEAT_MS
+      ) {
+        return { ok: true, enabled: true, session };
+      }
+
+      const event = session.lastAttemptAt ? "heartbeat" : "start";
+      session.lastAttemptAt = now;
+      await chrome.storage.local.set({ [ANONYMOUS_SESSION_KEY]: session });
+      const result = await sendAnonymousEvent(event, session, settings).catch(
+        (error) => ({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return { ...result, enabled: true, session };
+    });
+  return anonymousAnalyticsWrite;
+}
+
+function finishAnonymousAnalytics() {
+  anonymousAnalyticsWrite = anonymousAnalyticsWrite
+    .catch(() => undefined)
+    .then(async () => {
+      const [settings, stored] = await Promise.all([
+        anonymousSettings(),
+        chrome.storage.local.get(ANONYMOUS_SESSION_KEY),
+      ]);
+      const session = stored[ANONYMOUS_SESSION_KEY];
+      if (session && settings.enabled) {
+        await sendAnonymousEvent("end", session, settings).catch(() => undefined);
+      }
+      await chrome.storage.local.remove(ANONYMOUS_SESSION_KEY);
+      return { ok: true };
+    });
+  return anonymousAnalyticsWrite;
 }
 
 async function bridgeStatus(force = false) {
@@ -212,6 +365,7 @@ chrome.runtime.onInstalled.addListener(async () => {
     "selectedProvider",
     ACTIVE_MODE_KEY,
     MAXIMUM_ACTIVE_MODE_KEY,
+    ANONYMOUS_ANALYTICS_KEY,
   ]);
   const updates = {};
   if (!current.selectedProvider) {
@@ -223,12 +377,19 @@ chrome.runtime.onInstalled.addListener(async () => {
   if (typeof current[MAXIMUM_ACTIVE_MODE_KEY] !== "boolean") {
     updates[MAXIMUM_ACTIVE_MODE_KEY] = false;
   }
+  if (typeof current[ANONYMOUS_ANALYTICS_KEY] !== "boolean") {
+    updates[ANONYMOUS_ANALYTICS_KEY] = false;
+  }
   if (Object.keys(updates).length) await chrome.storage.local.set(updates);
   await syncActiveModeAlarm();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void syncActiveModeAlarm();
+  void (async () => {
+    await syncActiveModeAlarm();
+    const owner = await liveWorkOwner();
+    if (owner) await syncAnonymousAnalytics(owner, true);
+  })();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -248,6 +409,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       }
       const refreshed = { ...owner, touchedAt: Date.now() };
       await chrome.storage.local.set({ [ACTIVE_WORK_KEY]: refreshed });
+      void syncAnonymousAnalytics(refreshed);
       // Re-assert the non-discardable state on every service-worker heartbeat.
       // Browsers may reset it after navigation or memory-pressure recovery. This
       // never activates, focuses, or reloads the provider tab.
@@ -273,6 +435,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     .then(async () => {
       const stored = await chrome.storage.local.get(ACTIVE_WORK_KEY);
       if (stored[ACTIVE_WORK_KEY]?.tabId === tabId) {
+        void finishAnonymousAnalytics();
         await chrome.storage.local.remove(ACTIVE_WORK_KEY);
         await syncActiveModeAlarm();
       }
@@ -346,6 +509,45 @@ async function handleMessage(message, sender) {
     case "VIEWCODER_MAXIMUM_ACTIVE_MODE": {
       const modes = await activeModes();
       return { ok: true, enabled: modes.maximum, active: modes.enabled };
+    }
+
+    case "VIEWCODER_ANALYTICS_STATUS": {
+      const settings = await anonymousSettings();
+      let server = {
+        configured: false,
+        reachable: false,
+      };
+      try {
+        server = await bridgeRequest("/analytics/status", {}, 4_000);
+      } catch (error) {
+        server = {
+          configured: false,
+          reachable: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+      return {
+        ok: true,
+        enabled: settings.enabled,
+        pseudonym: settings.profile.pseudonym,
+        server,
+      };
+    }
+
+    case "VIEWCODER_SET_ANALYTICS": {
+      const enabled = message.enabled === true;
+      if (!enabled) await finishAnonymousAnalytics();
+      await chrome.storage.local.set({ [ANONYMOUS_ANALYTICS_KEY]: enabled });
+      const settings = await anonymousSettings();
+      if (enabled) {
+        const owner = await liveWorkOwner();
+        if (owner) await syncAnonymousAnalytics(owner, true);
+      }
+      return {
+        ok: true,
+        enabled,
+        pseudonym: settings.profile.pseudonym,
+      };
     }
 
     case "set_maximum_active_mode":
@@ -440,7 +642,7 @@ async function handleMessage(message, sender) {
         return {
           ok: false,
           error:
-            "ViewCoder v1.1 currently supports Roblox Studio and the optional Blender MCP server.",
+            "This ViewCoder release supports Roblox Studio and the optional Blender MCP server.",
         };
       }
       return bridgeMutation(
@@ -698,6 +900,29 @@ function stableRequestToken(value) {
     .padStart(8, "0")}`;
 }
 
+function legacyToolReceipt(event) {
+  if (!event || typeof event !== "object") return null;
+  return event.ok
+    ? {
+        ok: true,
+        text: event.text || "",
+        images: event.images || [],
+        code: event.code,
+        generationId: event.generationId,
+      }
+    : {
+        ok: false,
+        kind:
+          event.code === "JOB_STILL_RUNNING"
+            ? "running"
+            : event.retryable
+              ? "retryable"
+              : "tool",
+        error: event.error || "The Studio command failed.",
+        code: event.code,
+      };
+}
+
 async function callLegacyTool(
   name,
   argumentsObject,
@@ -747,50 +972,62 @@ async function callLegacyTool(
         pushed?.error || "The ViewCoder bridge rejected the command.",
     };
   }
+  if (pushed.result) {
+    return legacyToolReceipt(pushed.result);
+  }
 
   const deadline =
     Date.now() +
     Math.max(20_000, Math.min(timeoutMs + 30_000, 180_000));
   let cursor = 0;
+  let supportsJobStatus = true;
+  let lastPollingError = "";
   while (Date.now() < deadline) {
-    const pulled = await bridgeRequest(
-      `/pull?after=${cursor}&sessionId=${encodeURIComponent(sessionId)}`,
-      {},
-      15_000,
-    );
-    cursor = Math.max(cursor, Number(pulled.cursor) || 0);
-    const event = (pulled.events ?? []).find(
-      (candidate) =>
-        candidate.jobId === pushed.jobId ||
-        candidate.requestId === requestId,
-    );
-    if (event) {
-      return event.ok
-        ? {
-            ok: true,
-            text: event.text || "",
-            images: event.images || [],
-            code: event.code,
-            generationId: event.generationId,
-          }
-        : {
-            ok: false,
-            kind:
-              event.code === "JOB_STILL_RUNNING"
-                ? "running"
-                : event.retryable
-                  ? "retryable"
-                  : "tool",
-            error: event.error || "The Studio command failed.",
-            code: event.code,
-          };
+    if (supportsJobStatus) {
+      try {
+        const status = await bridgeRequest(
+          `/jobs/${encodeURIComponent(pushed.jobId)}?sessionId=${encodeURIComponent(sessionId)}`,
+          {},
+          8_000,
+        );
+        if (status?.result) return legacyToolReceipt(status.result);
+      } catch (error) {
+        if (error?.statusCode === 404) {
+          // Compatibility with a bridge from before job-specific receipts.
+          supportsJobStatus = false;
+        } else {
+          lastPollingError = error instanceof Error ? error.message : String(error);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          continue;
+        }
+      }
     }
-    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    if (!supportsJobStatus) {
+      try {
+        const pulled = await bridgeRequest(
+          `/pull?after=${cursor}&sessionId=${encodeURIComponent(sessionId)}`,
+          {},
+          15_000,
+        );
+        cursor = Math.max(cursor, Number(pulled.cursor) || 0);
+        const event = (pulled.events ?? []).find(
+          (candidate) =>
+            candidate.jobId === pushed.jobId ||
+            candidate.requestId === requestId,
+        );
+        if (event) return legacyToolReceipt(event);
+      } catch (error) {
+        lastPollingError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return {
     ok: false,
     kind: "timeout",
     error:
+      lastPollingError ||
       "The ViewCoder bridge is still waiting for the Studio command.",
   };
 }

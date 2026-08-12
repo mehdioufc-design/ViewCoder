@@ -1,4 +1,9 @@
 {
+  "analytics": {
+    "enabled": true,
+    "endpoint": "http://127.0.0.1:3100",
+    "ingestKey": ""
+  },
   "servers": {
     "blender": {
       "enabled": true,

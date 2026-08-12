@@ -732,6 +732,7 @@ const ZSProvider = (() => {
     unstableWarning:
       "Kimi may choose its built-in tools instead of the connected Studio tools. " +
       "If Studio activity pauses, ask it to continue through ViewCoder or begin a fresh chat.",
+    noticeLabel: "Notice",
     init({ diag: d } = {}) { if (d) diag = d; },
     // turns
     allItems, isUserItem, isAssistantItem, itemText, classifyText,

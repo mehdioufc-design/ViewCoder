@@ -943,6 +943,10 @@ const ZSProvider = (() => {
   return {
     id: IS_CHATGPT ? "chatgpt" : "meta",
     displayName: IS_CHATGPT ? "ChatGPT" : "Meta AI",
+    unstableWarning: IS_CHATGPT
+      ? "ChatGPT can sometimes interpret attached references as image-generation requests. When you attach a file or image, ViewCoder adds an anti-image instruction to the end of that request so ChatGPT keeps working on the connected Roblox Studio or Blender project."
+      : "",
+    noticeLabel: IS_CHATGPT ? "Notice" : "",
     // Meta's composer accepts image uploads (hidden multi-file input → inline
     // Lexical preview → uploaded on send; see attachImages). Vision-capable, so
     // screen_capture is exposed (main.js BLOCKED_TOOLS gate). The send-with-image

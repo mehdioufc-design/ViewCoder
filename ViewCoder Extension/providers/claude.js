@@ -453,6 +453,9 @@ For this first message only, do not emit a command or inspect anything. Reply wi
   return {
     id: "claude",
     displayName: "Claude",
+    unstableWarning:
+      "Claude support is new. It uses ViewCoder's user-installed text workflow and waits for verified local receipts before reporting project changes.",
+    noticeLabel: "Beta",
     supportsVision: true,
     timings,
     thinkingSel: S.thinking,

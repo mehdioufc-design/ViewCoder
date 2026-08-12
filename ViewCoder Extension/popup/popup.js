@@ -15,12 +15,16 @@ const activeModeCard = document.querySelector(".active-mode-card");
 const activeModeToggle = document.querySelector(".active-mode-toggle");
 const maximumActiveCard = document.querySelector(".maximum-active-card");
 const maximumActiveToggle = document.querySelector(".maximum-active-toggle");
+const analyticsCard = document.querySelector(".analytics-card");
+const analyticsToggle = document.querySelector(".analytics-toggle");
+const analyticsAlias = document.querySelector(".analytics-alias");
+const analyticsState = document.querySelector(".analytics-state");
 const versionElement = document.querySelector(
   "#extension-version",
 );
 const previewMode = !globalThis.chrome?.runtime?.id;
 const extensionVersion = previewMode
-  ? "1.0.0"
+  ? "1.0.1"
   : chrome.runtime.getManifest().version;
 
 let activeProvider = null;
@@ -30,6 +34,9 @@ let refreshRequest = null;
 let interactionBusy = false;
 let activeMode = true;
 let maximumActiveMode = false;
+let anonymousAnalytics = false;
+let analyticsPseudonym = "Anonymous user";
+let analyticsServer = { configured: false, reachable: false };
 
 versionElement.textContent = `v${extensionVersion}`;
 
@@ -67,6 +74,9 @@ if (previewMode) {
   });
   renderActiveMode();
   renderMaximumActiveMode();
+  analyticsPseudonym = "Silver Otter 4F2A";
+  analyticsServer = { configured: true, reachable: true };
+  renderAnonymousAnalytics();
 } else {
   void initialize();
   globalThis.setInterval(() => {
@@ -96,7 +106,11 @@ async function initialize() {
     }
   }
   renderProviders();
-  await Promise.all([refreshBridgeStatus(), refreshActiveModes()]);
+  await Promise.all([
+    refreshBridgeStatus(),
+    refreshActiveModes(),
+    refreshAnonymousAnalytics(),
+  ]);
 }
 
 async function refreshActiveModes() {
@@ -128,6 +142,41 @@ function renderMaximumActiveMode() {
   maximumActiveToggle.title = maximumActiveMode
     ? "Maximum Active is on"
     : "Maximum Active is off";
+}
+
+async function refreshAnonymousAnalytics() {
+  try {
+    const result = await chrome.runtime.sendMessage({
+      type: "VIEWCODER_ANALYTICS_STATUS",
+    });
+    anonymousAnalytics = result?.enabled === true;
+    analyticsPseudonym = result?.pseudonym || "Anonymous user";
+    analyticsServer = result?.server || {
+      configured: false,
+      reachable: false,
+    };
+  } catch {
+    anonymousAnalytics = false;
+    analyticsServer = { configured: false, reachable: false };
+  }
+  renderAnonymousAnalytics();
+}
+
+function renderAnonymousAnalytics() {
+  analyticsCard.classList.toggle("is-enabled", anonymousAnalytics);
+  analyticsToggle.setAttribute("aria-checked", String(anonymousAnalytics));
+  analyticsAlias.textContent = `You appear as ${analyticsPseudonym}`;
+  analyticsState.textContent = !anonymousAnalytics
+    ? "Off"
+    : analyticsServer.reachable
+      ? "Connected"
+      : analyticsServer.configured
+        ? "Waiting for analytics server"
+        : "Server not configured";
+  analyticsState.classList.toggle(
+    "is-ready",
+    anonymousAnalytics && analyticsServer.reachable,
+  );
 }
 
 async function refreshBridgeStatus(force = false) {
@@ -542,6 +591,34 @@ maximumActiveToggle.addEventListener("click", async () => {
     maximumActiveToggle.disabled = false;
     renderActiveMode();
     renderMaximumActiveMode();
+  }
+});
+
+analyticsToggle.addEventListener("click", async () => {
+  const previous = anonymousAnalytics;
+  anonymousAnalytics = !anonymousAnalytics;
+  analyticsToggle.disabled = true;
+  renderAnonymousAnalytics();
+  if (previewMode) {
+    analyticsToggle.disabled = false;
+    return;
+  }
+  try {
+    const result = await chrome.runtime.sendMessage({
+      type: "VIEWCODER_SET_ANALYTICS",
+      enabled: anonymousAnalytics,
+    });
+    if (!result?.ok) {
+      throw new Error(result?.error || "Anonymous usage setting was not saved.");
+    }
+    anonymousAnalytics = result.enabled === true;
+    analyticsPseudonym = result.pseudonym || analyticsPseudonym;
+    await refreshAnonymousAnalytics();
+  } catch {
+    anonymousAnalytics = previous;
+  } finally {
+    analyticsToggle.disabled = false;
+    renderAnonymousAnalytics();
   }
 });
 

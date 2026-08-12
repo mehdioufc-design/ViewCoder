@@ -1401,14 +1401,25 @@
         `${submittedImageUrls.length} image${submittedImageUrls.length === 1 ? "" : "s"}`,
       );
     }
+    const dispatchTool = async () => {
+      let result = null;
+      for (let attempt = 0; attempt < 3 && !A.stop; attempt += 1) {
+        result = await bg({
+          type: "call_tool",
+          name,
+          arguments: args,
+          timeout,
+          requestKey,
+        });
+        if (result?.kind !== "disconnected") return result;
+        // Reusing requestKey makes this safe: a restarted MV3 worker asks the
+        // bridge for the same job receipt rather than re-running the mutation.
+        if (attempt < 2) await sleep(350 * (attempt + 1));
+      }
+      return result;
+    };
     let r = await Promise.race([
-      bg({
-        type: "call_tool",
-        name,
-        arguments: args,
-        timeout,
-        requestKey,
-      }),
+      dispatchTool(),
       hardCap,
       stopWatch,
     ]);
@@ -3042,7 +3053,7 @@
           <button id="zs-switch" aria-label="Switch AI and options" title="Switch AI and ViewCoder options"><span id="zs-switch-name"></span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>
         </div>
         <div id="zs-menu" hidden></div>
-        ${P.unstableWarning ? `<button id="zs-unstable" aria-label="Provider issue information" hidden>⚠ Issue</button>` : ""}
+        ${P.unstableWarning ? `<button id="zs-unstable" aria-label="Provider information" hidden></button>` : ""}
       `;
       document.documentElement.appendChild(root);
       bar = root.querySelector("#zs-bar");
@@ -3065,13 +3076,19 @@
       stopBtn.addEventListener("click", stopLoop);
       unstableEl = root.querySelector("#zs-unstable");
       if (unstableEl) {
+        const noticeLabel = P.noticeLabel === "Beta" ? "Beta" : "Notice";
+        unstableEl.textContent = `⚠ ${noticeLabel}`;
+        unstableEl.setAttribute(
+          "aria-label",
+          `${P.displayName || "Provider"} ${noticeLabel.toLowerCase()} information`,
+        );
         // Set the native tooltip via PROPERTY, not the HTML template: the warning
         // text may contain double quotes (e.g. GLM's "No response…"), which would
         // terminate a title="..." attribute early and truncate the tooltip.
         unstableEl.title = P.unstableWarning;
         unstableEl.addEventListener("click", (e) => {
           e.stopPropagation();
-          toast(`A quick note from ViewCoder: ${P.unstableWarning}`);
+          toast(P.unstableWarning);
         });
       }
       buildMenu();
