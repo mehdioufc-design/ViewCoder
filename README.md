@@ -1,51 +1,61 @@
 # ViewCoder
 
-ViewCoder is a free, capable browser-to-desktop AI bridge for Roblox Studio, with optional Blender integration. It lets supported AI chats inspect, build, edit, and verify your project through local MCP tools while keeping the workflow inside the chat interface.
+> **Public Beta — v1.0.0**
 
-## Why ViewCoder
+ViewCoder connects supported AI chats to **Roblox Studio** so your AI can help inspect, build, edit, and verify a project through Roblox Studio's MCP tools.
 
-- Connects directly to Roblox Studio's official MCP server.
-- Supports ChatGPT, Claude, DeepSeek, Google Gemini, Kimi, Z.ai/GLM, Qwen, LMSYS Arena, and Meta AI.
-- Runs locally on your computer through a lightweight Node.js bridge.
-- Shows compact, provider-styled activity updates while work is running.
-- Routes verified Studio commands, Luau, attachments, and image uploads.
-- Prevents duplicate command execution and waits for real results before reporting success.
-- Offers optional Blender tools and a Blender-to-Roblox mesh handoff.
-- Includes Active Mode for keeping the owning AI task responsive while you use another browser tab.
+Instead of constantly copying code between your browser and Studio, you describe what you want in your AI chat and ViewCoder carries supported actions to your open Roblox Studio project through a local bridge.
 
-ViewCoder is designed to make serious Roblox Studio automation feel simple: describe what you want, let your chosen AI plan it, and let the local bridge carry out supported actions in the open project.
+## What it does
 
-## Requirements
+- Connects supported AI chats to Roblox Studio's official MCP server.
+- Works with ChatGPT, Claude, DeepSeek, Gemini, Kimi, Z.ai/GLM, Qwen, LMSYS Arena, and Meta AI.
+- Runs locally on your computer with a lightweight Node.js bridge.
+- Can send supported Studio commands, Luau code, attachments, and verified image uploads.
+- Waits for real Studio results before reporting a task as complete.
+- Includes duplicate-command protection and long-task recovery.
+- Supports optional Blender workflows for users who need them.
+
+## Easy setup
+
+### You need
 
 - Windows 10 or Windows 11
-- Node.js 18 or newer
+- Node.js 18+
 - Google Chrome or Microsoft Edge
-- Roblox Studio with **Enable Studio as MCP server** turned on
-- Blender and Blender MCP only if you want optional Blender workflows
+- Roblox Studio
 
-## Quick setup
+### Install
 
-1. Download and extract the latest ViewCoder release.
-2. In Roblox Studio, open a place and enable **Studio as MCP server** from the Assistant MCP settings.
-3. Double-click `start.bat` and keep its window open.
-4. Open `chrome://extensions` or `edge://extensions`.
-5. Enable **Developer mode**, choose **Load unpacked**, and select the `ViewCoder Extension` folder.
-6. Open a supported AI website, wait for the bridge connection, and press **Start agent**.
+1. Download and extract **ViewCoder v1.0.0 Public Beta**.
+2. Open your project in Roblox Studio.
+3. Enable **Studio as MCP server** in Roblox Studio's Assistant MCP settings.
+4. Double-click `start.bat` and leave the window open.
+5. Open `chrome://extensions` or `edge://extensions`.
+6. Turn on **Developer mode**.
+7. Click **Load unpacked** and select the `ViewCoder Extension` folder.
+8. Open a supported AI website and press **Start agent** when ViewCoder connects.
 
-The same extension folder works in Chrome and Microsoft Edge.
+That's it. Your AI chat can now use the supported ViewCoder tools with the Roblox Studio project you have open.
 
-## Optional Blender setup
+## Optional Blender support
 
-Read [BLENDER-SETUP.txt](BLENDER-SETUP.txt) for the optional Blender MCP connection. Roblox Studio support works without Blender.
+Blender is **not required** for normal Roblox Studio use. If you want Blender integration, read [BLENDER-SETUP.txt](BLENDER-SETUP.txt).
 
-## Safety and privacy
+## Safety & privacy
 
-- The bridge listens only on `127.0.0.1` by default.
-- Project actions require the local bridge and a live Studio MCP connection.
+- ViewCoder's bridge listens on `127.0.0.1` by default.
+- Studio actions require both the local bridge and a live Roblox Studio MCP connection.
 - Play Test control and simulated player input are intentionally excluded.
-- Browser attachments are kept temporarily in local memory and are not uploaded to a public image host by ViewCoder.
+- Browser attachments are kept temporarily in local memory by ViewCoder rather than uploaded to a public image host.
 - Blender code is filtered to block filesystem, shell, network, and dynamic-code access.
 
-## Version
+## Versions
 
-This repository begins with **ViewCoder v1.0.0**.
+The first public beta is **v1.0.0**. Future versions have reserved sequence space so releases can grow naturally without reorganizing the project later.
+
+See [VERSIONS.md](VERSIONS.md) for the version roadmap and empty future release slots, including patch releases such as `v1.0.1` and later sequences such as `v1.6.9`.
+
+## Beta notice
+
+ViewCoder is currently a **public beta**. Expect changes, fixes, and improvements as more people test it. If something fails, please report it through this repository so it can be improved in a future version.
